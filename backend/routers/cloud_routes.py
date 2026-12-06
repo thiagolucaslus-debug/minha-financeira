@@ -5,9 +5,10 @@ from __future__ import annotations
 import hmac
 import os
 
-from fastapi import APIRouter, Depends, HTTPException, Response, status
+from fastapi import APIRouter, Depends, File, HTTPException, Request, Response, UploadFile, status
 
 from auth import get_current_user
+from database import checkpoint_wal
 from models import Usuario
 from schemas import VaultHydrateRequest
 from services.cloud_vault import CloudVaultManager
@@ -85,3 +86,36 @@ def export_user_backup(current_user: Usuario = Depends(get_current_user)):
         media_type="application/zip",
         headers={"Content-Disposition": f'attachment; filename="{filename}"'},
     )
+
+
+@router.post("/backup/restore")
+async def restore_user_backup(
+    file: UploadFile = File(...),
+    current_user: Usuario = Depends(get_current_user),
+):
+    raw_bytes = await file.read()
+    try:
+        res = get_vault_manager().restore_user_backup_zip_bytes(
+            usuario_id=current_user.id,
+            username=current_user.username,
+            raw_bytes=raw_bytes,
+        )
+        res["cloud_status"] = get_vault_manager().status()
+        return res
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+    except Exception as exc:
+        raise HTTPException(status_code=500, detail=f"Falha ao restaurar backup: {exc}") from exc
+
+
+@router.post("/local-flush")
+def flush_local_persistence(request: Request):
+    client_host = (request.client.host if request.client else "") or ""
+    if client_host not in ("127.0.0.1", "::1", "localhost", "testclient"):
+        raise HTTPException(status_code=403, detail="Operação restrita ao ambiente local.")
+    mgr = get_vault_manager()
+    mgr.flush_pending()
+    if not mgr.is_cloud_container:
+        mgr.create_local_rolling_backup(reason="desktop_flush")
+    checkpoint_wal("TRUNCATE")
+    return {"ok": True, "status": mgr.status()}

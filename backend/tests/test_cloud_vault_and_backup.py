@@ -249,3 +249,198 @@ def test_merge_missing_users_remaps_foreign_keys(tmp_path: Path):
     assert mods == [(1, 1, "Thiago"), (2, 2, "Seu Luiz")]
     assert compras == [(1, 1, 1), (2, 2, 2)]
     assert caixas == [(1, 1, "modulo_divida", 1), (2, 2, "modulo_divida", 2)]
+
+
+def test_local_desktop_rolling_backups_zip_restore_and_isolation(client, tmp_path: Path, monkeypatch):
+    monkeypatch.setenv("CLOUD_CONTAINER", "0")
+    monkeypatch.setenv("MINHA_FINANCEIRA_DESKTOP_MODE", "1")
+
+    h_a = register_and_headers(client, "Thiago Local", "thiago_pc")
+    h_b = register_and_headers(client, "Outro Perfil", "outro_pc")
+
+    # Lançamentos User A: +R$ 100 Uber, -R$ 20 Mercado, Conta, Cartão e Módulo Dívida (Seu Luiz)
+    assert client.post(
+        "/api/caixa",
+        headers=h_a,
+        json={"tipo": "entrada", "descricao": "Corridas Uber", "categoria": "Uber / App", "valor": 100.0, "data": "2026-05-10"},
+    ).status_code == 201
+    assert client.post(
+        "/api/caixa",
+        headers=h_a,
+        json={"tipo": "saida", "descricao": "Mercado Bairro", "categoria": "Mercado", "valor": 20.0, "data": "2026-05-10"},
+    ).status_code == 201
+
+    conta_r = client.post(
+        "/api/contas",
+        headers=h_a,
+        json={"nome": "Internet Fibra", "categoria": "Moradia", "tipo": "fixa", "valor": 120.0, "dia_vencimento": 15, "competencia_inicio": "2026-05"},
+    )
+    assert conta_r.status_code == 201
+    conta_id = conta_r.json()["id"]
+    assert client.post(
+        f"/api/contas/{conta_id}/pagar",
+        headers=h_a,
+        json={"competencia": "2026-05", "lancar_no_caixa": True, "data_pagamento": "2026-05-15"},
+    ).status_code == 200
+
+    mod_r = client.post(
+        "/api/modulos-divida",
+        headers=h_a,
+        json={"nome": "Seu Luiz", "descricao": "Acerto mensal", "cor_hex": "#10B981", "dia_fechamento": 10, "dia_vencimento": 20, "limite": 2000.0},
+    )
+    assert mod_r.status_code == 201
+    mod_id = mod_r.json()["id"]
+    assert client.post(
+        f"/api/modulos-divida/{mod_id}/compras",
+        headers=h_a,
+        json={"descricao": "Peças Carro", "categoria": "Dívidas", "data_compra": "2026-05-05", "valor": 300.0, "parcelas_total": 3},
+    ).status_code == 201
+
+    # Dados do User B (não podem ser afetados pelo restore do User A)
+    assert client.post(
+        "/api/caixa",
+        headers=h_b,
+        json={"tipo": "entrada", "descricao": "Reserva Intacta B", "categoria": "Salário", "valor": 5500.0, "data": "2026-05-10"},
+    ).status_code == 201
+
+    # Flush local + verificação de rolling backup automático no disco
+    flush_r = client.post("/api/cloud/local-flush")
+    assert flush_r.status_code == 200
+    st = client.get("/api/cloud/status", headers=h_a).json()
+    assert st["local_persistence_ok"] is True
+    assert st["local_backup_count"] >= 1
+    assert st["last_local_backup_iso"] is not None
+
+    # Exporta .zip isolado do User A
+    zip_resp = client.get("/api/cloud/backup/export", headers=h_a)
+    assert zip_resp.status_code == 200
+    backup_zip_bytes = zip_resp.content
+
+    # Simula exclusão acidental de todos os dados do User A
+    for item in client.get("/api/caixa?competencia=2026-05", headers=h_a).json()["itens"]:
+        client.delete(f"/api/caixa/{item['id']}", headers=h_a)
+    client.delete(f"/api/contas/{conta_id}", headers=h_a)
+    client.delete(f"/api/modulos-divida/{mod_id}", headers=h_a)
+    assert len(client.get("/api/caixa?competencia=2026-05", headers=h_a).json()["itens"]) == 0
+    assert len(client.get("/api/modulos-divida?competencia=2026-05", headers=h_a).json()["itens"]) == 0
+
+    # Tentativa de restore com arquivo inválido deve retornar 400 sem quebrar nada
+    bad_res = client.post(
+        "/api/cloud/backup/restore",
+        headers=h_a,
+        files={"file": ("corrompido.zip", b"nao-eh-um-zip-valido" * 10, "application/zip")},
+    )
+    assert bad_res.status_code == 400
+
+    # Restaura o .zip legítimo do User A com 1 clique
+    restore_res = client.post(
+        "/api/cloud/backup/restore",
+        headers=h_a,
+        files={"file": ("minha_financeira_thiago.zip", backup_zip_bytes, "application/zip")},
+    )
+    assert restore_res.status_code == 200, restore_res.text
+    rc = restore_res.json()["restored_counts"]
+    assert rc["caixa_lancamentos"] == 3  # +100, -20 e baixa automática da conta de -120
+    assert rc["contas_vencer"] == 1
+    assert rc["conta_pagamentos"] == 1
+    assert rc["modulos_divida"] == 1
+    assert rc["modulo_compras"] == 1
+
+    # Confirma que os dados do User A voltaram íntegros E o User B permaneceu 100% intacto
+    caixa_a = client.get("/api/caixa?competencia=2026-05", headers=h_a).json()
+    assert caixa_a["resumo_mensal"]["entrou"] == 100.0
+    assert caixa_a["resumo_mensal"]["saiu"] == 140.0
+    mods_a = client.get("/api/modulos-divida?competencia=2026-05", headers=h_a).json()["itens"]
+    assert len(mods_a) == 1 and mods_a[0]["nome"] == "Seu Luiz"
+
+    caixa_b = client.get("/api/caixa?competencia=2026-05", headers=h_b).json()
+    assert len(caixa_b["itens"]) == 1
+    assert caixa_b["itens"][0]["descricao"] == "Reserva Intacta B"
+
+
+def test_boot_auto_recovery_from_local_rolling_backup(tmp_path: Path):
+    data_dir = tmp_path / "dados_pc"
+    db_path = data_dir / "minha_financeira.db"
+    data_dir.mkdir()
+
+    conn = sqlite3.connect(str(db_path))
+    conn.execute("PRAGMA journal_mode=WAL;")
+    conn.execute("CREATE TABLE usuarios (id INTEGER PRIMARY KEY, nome TEXT, username TEXT, senha_hash TEXT, tema_preferido TEXT)")
+    conn.execute("INSERT INTO usuarios VALUES (1, 'Thiago', 'thiago', 'h', 'dark')")
+    conn.commit()
+    conn.close()
+
+    mgr = CloudVaultManager(data_dir=data_dir, db_path=db_path, is_cloud_container=False)
+    bkp = mgr.create_local_rolling_backup(reason="manual_test", force_history=True)
+    assert bkp["ok"] is True
+
+    # 1. Corrompe o banco principal + deixa sidecars -wal/-shm sujos -> auto-recupera e limpa sidecars
+    Path(f"{db_path}-wal").write_bytes(b"corrupted-wal-frames" * 40)
+    Path(f"{db_path}-shm").write_bytes(b"corrupted-shm-frames" * 40)
+    db_path.write_bytes(b"corrupted-header")
+    recovered = mgr.ensure_local_db_integrity_on_boot()
+    assert recovered is True
+    assert not Path(f"{db_path}-wal").exists()
+    assert not Path(f"{db_path}-shm").exists()
+
+    chk = sqlite3.connect(str(db_path))
+    rows = chk.execute("SELECT username FROM usuarios").fetchall()
+    chk.close()
+    assert rows == [("thiago",)]
+
+    # 2. Se o banco local for acidentalmente recriado vazio (0 usuários) enquanto o backup local possui perfis:
+    #    - create_local_rolling_backup bloqueia sobrescrita destrutiva (anti-wipe local)
+    #    - ensure_local_db_integrity_on_boot recupera os perfis automaticamente no boot
+    db_path.unlink()
+    empty_conn = sqlite3.connect(str(db_path))
+    empty_conn.execute("CREATE TABLE usuarios (id INTEGER PRIMARY KEY, nome TEXT, username TEXT, senha_hash TEXT, tema_preferido TEXT)")
+    empty_conn.commit()
+    empty_conn.close()
+
+    blocked_local = mgr.create_local_rolling_backup(reason="desktop_flush")
+    assert blocked_local["ok"] is False
+    assert blocked_local["blocked_local_anti_wipe"] is True
+
+    recovered_empty = mgr.ensure_local_db_integrity_on_boot()
+    assert recovered_empty is True
+    chk2 = sqlite3.connect(str(db_path))
+    rows2 = chk2.execute("SELECT username FROM usuarios").fetchall()
+    chk2.close()
+    assert rows2 == [("thiago",)]
+
+
+def test_backup_zip_preserves_isolated_user_uploads_and_blocks_traversal(client):
+    import database
+
+    h_a = register_and_headers(client, "Thiago Uploads", "thiago_up")
+    me_a = client.get("/api/auth/me", headers=h_a).json()
+    uid_a = me_a["id"]
+
+    user_up_dir = database.UPLOADS_DIR / f"user_{uid_a}"
+    user_up_dir.mkdir(parents=True, exist_ok=True)
+    receipt_file = user_up_dir / "comprovantes" / "pix_uber.txt"
+    receipt_file.parent.mkdir(parents=True, exist_ok=True)
+    receipt_file.write_bytes(b"COMPROVANTE-PIX-100")
+
+    zip_bytes = client.get("/api/cloud/backup/export", headers=h_a).content
+    receipt_file.unlink()
+    assert not receipt_file.exists()
+
+    # Injeta tentativa maliciosa de path traversal no .zip para garantir bloqueio
+    tampered_buf = io.BytesIO()
+    with zipfile.ZipFile(io.BytesIO(zip_bytes), "r") as zin, zipfile.ZipFile(
+        tampered_buf, "w", compression=zipfile.ZIP_DEFLATED
+    ) as zout:
+        for item in zin.infolist():
+            zout.writestr(item, zin.read(item.filename))
+        zout.writestr("uploads/../../escape.txt", b"NAO-DEVE-GRAVAR")
+
+    res = client.post(
+        "/api/cloud/backup/restore",
+        headers=h_a,
+        files={"file": ("bkp.zip", tampered_buf.getvalue(), "application/zip")},
+    )
+    assert res.status_code == 200
+    assert res.json()["restored_uploads"] == 1
+    assert receipt_file.read_bytes() == b"COMPROVANTE-PIX-100"
+    assert not (database.DATA_DIR / "escape.txt").exists()

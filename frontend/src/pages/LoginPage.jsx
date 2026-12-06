@@ -69,7 +69,12 @@ export function LoginPage() {
         <div className="lg:col-span-6 space-y-6 lg:pr-6">
           <div className="inline-flex items-center gap-2 px-3.5 py-1.5 rounded-full bg-gold-500/15 border border-gold-500/35 text-gold-700 dark:text-gold-400 text-xs font-semibold">
             <Cloud className="w-3.5 h-3.5" />
-            <span>100% Nuvem 24/7 · App Instalável PWA</span>
+            <span>
+              {typeof window !== 'undefined' &&
+              (window.MinhaFinanceiraDesktop?.isDesktopApp || /Electron/i.test(navigator.userAgent || ''))
+                ? '100% Local no PC · Offline & Seguro'
+                : 'App Local & Nuvem · Private Edition'}
+            </span>
           </div>
 
           <div className="space-y-3">
@@ -235,7 +240,7 @@ export function LoginPage() {
             <div className="mt-5 pt-4 border-t border-[var(--border-subtle)] flex items-center gap-2 text-[11px] text-[var(--text-muted)]">
               <ShieldCheck className="w-4 h-4 text-emerald-400 flex-shrink-0" />
               <span>
-                Perfis isolados com senha criptografada (bcrypt) e cofre AES-256-GCM na nuvem.
+                Perfis isolados com senha criptografada (bcrypt) e salvamento automático no PC.
               </span>
             </div>
           </div>

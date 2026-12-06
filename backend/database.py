@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import os
+import sqlite3
 from pathlib import Path
 from typing import Callable, Generator
 
@@ -12,6 +13,10 @@ from sqlalchemy.orm import DeclarativeBase, Session, sessionmaker
 BACKEND_DIR = Path(__file__).resolve().parent
 DATA_DIR = Path(os.environ.get("MINHA_FINANCEIRA_DATA_DIR") or (BACKEND_DIR / "data")).resolve()
 DATA_DIR.mkdir(parents=True, exist_ok=True)
+UPLOADS_DIR = (DATA_DIR / "uploads").resolve()
+UPLOADS_DIR.mkdir(parents=True, exist_ok=True)
+LOCAL_BACKUPS_DIR = (DATA_DIR / "backups_locais").resolve()
+LOCAL_BACKUPS_DIR.mkdir(parents=True, exist_ok=True)
 DB_PATH = Path(os.environ.get("MINHA_FINANCEIRA_DB_PATH") or (DATA_DIR / "minha_financeira.db")).resolve()
 DB_PATH.parent.mkdir(parents=True, exist_ok=True)
 
@@ -51,7 +56,22 @@ def register_db_change_listener(fn: Callable[[str], None]) -> None:
         _change_listeners.append(fn)
 
 
+def checkpoint_wal(mode: str = "PASSIVE") -> None:
+    """Força flush seguro do arquivo WAL para o SQLite principal (zero perda em desligamento abrupto)."""
+    safe_mode = mode.upper() if mode.upper() in ("PASSIVE", "FULL", "RESTART", "TRUNCATE") else "PASSIVE"
+    if not DB_PATH.is_file():
+        return
+    conn = sqlite3.connect(str(DB_PATH), timeout=5.0)
+    try:
+        conn.execute(f"PRAGMA wal_checkpoint({safe_mode});")
+    except Exception:
+        pass
+    finally:
+        conn.close()
+
+
 def notify_db_changed(reason: str = "write") -> None:
+    checkpoint_wal("PASSIVE")
     for fn in list(_change_listeners):
         try:
             fn(reason)

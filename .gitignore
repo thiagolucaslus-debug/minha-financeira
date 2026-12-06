@@ -14,9 +14,13 @@ backend/data/
 cloud_vault.json
 .cloud_vault_meta.json
 
-# Node / Frontend
+# Node / Frontend / Desktop Installer
 frontend/node_modules/
 frontend/dist/
+desktop/node_modules/
+desktop/portable_runtime/
+desktop/app_engine_clean/
+dist/
 
 # Logs & OS
 *.log

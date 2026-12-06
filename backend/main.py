@@ -44,10 +44,17 @@ cloud_routes.bind_vault_manager(vault_manager)
 
 @asynccontextmanager
 async def lifespan(_app: FastAPI):
+    vault_manager.ensure_local_db_integrity_on_boot()
     init_db()
     if vault_manager.is_vault_connected():
         vault_manager.restore_from_vault(force=False, on_boot=True)
         init_db()
+    if not vault_manager.is_cloud_container and DB_PATH.is_file():
+        if vault_manager.status().get("local_backup_count", 0) == 0:
+            try:
+                vault_manager.create_local_rolling_backup(reason="boot_init")
+            except Exception:
+                pass
     register_db_change_listener(vault_manager.notify_change)
     try:
         yield
@@ -88,10 +95,16 @@ app.include_router(cloud_routes.router)
 
 @app.get("/health")
 def health():
+    modo = (
+        "desktop_local"
+        if vault_manager.is_desktop_mode
+        else ("nuvem" if vault_manager.is_cloud_container else "local")
+    )
     return {
         "status": "ok",
         "sistema": "Minha Financeira",
         "versao": "1.0.0",
+        "modo_execucao": modo,
         "git_sha": (os.environ.get("RENDER_GIT_COMMIT") or os.environ.get("GIT_SHA") or "")[:12],
         "nuvem": vault_manager.public_health_summary(),
     }

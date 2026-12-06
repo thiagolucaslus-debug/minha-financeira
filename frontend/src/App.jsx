@@ -97,7 +97,7 @@ function AuthenticatedShell() {
             />
           }
         />
-        <Route path="/perfil" element={<PerfilPage />} />
+        <Route path="/perfil" element={<PerfilPage onGlobalMutate={bumpRefresh} />} />
         <Route path="*" element={<Navigate to="/" replace />} />
       </Routes>
     </Layout>

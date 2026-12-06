@@ -1,7 +1,8 @@
-import React, { useState } from 'react';
-import { NavLink, useLocation } from 'react-router-dom';
+import React, { useEffect, useState } from 'react';
+import { Link, NavLink, useLocation } from 'react-router-dom';
 import {
   CalendarCheck2,
+  CheckCircle2,
   ChevronLeft,
   ChevronRight,
   CreditCard,
@@ -34,7 +35,12 @@ export function Layout({ competencia, onChangeCompetencia, onQuickSaved, childre
   const { user, logout, setUser } = useAuth();
   const { theme, toggleTheme } = useTheme();
   const [quickOpen, setQuickOpen] = useState(false);
+  const [cloudMeta, setCloudMeta] = useState(null);
   const location = useLocation();
+
+  useEffect(() => {
+    api.cloudStatus().then(setCloudMeta).catch(() => {});
+  }, [location.pathname]);
 
   const handleToggleTheme = () => {
     const next = theme === 'dark' ? 'light' : 'dark';
@@ -151,8 +157,31 @@ export function Layout({ competencia, onChangeCompetencia, onQuickSaved, childre
               </button>
             </div>
 
-            {/* Tema + Sair mobile */}
+            {/* Status Local/Nuvem + Tema + Sair mobile */}
             <div className="flex items-center gap-2">
+              <Link
+                to="/perfil"
+                data-testid="local-save-status"
+                title={
+                  cloudMeta?.vault_connected
+                    ? `Cofre criptografado ativo (Rev. #${cloudMeta.revision || 0})`
+                    : cloudMeta?.is_cloud_container
+                    ? 'Gerenciar backup do perfil'
+                    : 'Banco SQLite salvo automaticamente no seu PC'
+                }
+                className="hidden sm:inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl bg-emerald-500/12 border border-emerald-500/30 text-emerald-700 dark:text-emerald-400 text-[11px] font-bold hover:bg-emerald-500/20 transition"
+              >
+                <CheckCircle2 className="w-3.5 h-3.5" />
+                <span>
+                  {cloudMeta?.is_cloud_container
+                    ? cloudMeta?.vault_connected
+                      ? '✓ Cofre 24/7 Ativo'
+                      : 'Backup (.zip)'
+                    : cloudMeta?.vault_connected
+                    ? '✓ Salvo no PC & Nuvem'
+                    : '✓ Salvo no PC'}
+                </span>
+              </Link>
               <button
                 type="button"
                 onClick={handleToggleTheme}

@@ -1,4 +1,4 @@
-const CACHE_NAME = 'minha-financeira-shell-v2';
+const CACHE_NAME = 'minha-financeira-shell-v3';
 const SHELL_ASSETS = [
   '/',
   '/manifest.webmanifest',
@@ -54,19 +54,16 @@ self.addEventListener('fetch', (event) => {
     return;
   }
 
-  // Assets estáticos: Stale-While-Revalidate
+  // Assets estáticos: Network-First com fallback seguro em cache (nunca prende bundle antigo após atualização)
   event.respondWith(
-    caches.match(request).then((cached) => {
-      const network = fetch(request)
-        .then((resp) => {
-          if (resp && resp.status === 200) {
-            const clone = resp.clone();
-            caches.open(CACHE_NAME).then((c) => c.put(request, clone)).catch(() => {});
-          }
-          return resp;
-        })
-        .catch(() => cached);
-      return cached || network;
-    })
+    fetch(request)
+      .then((resp) => {
+        if (resp && resp.status === 200) {
+          const clone = resp.clone();
+          caches.open(CACHE_NAME).then((c) => c.put(request, clone)).catch(() => {});
+        }
+        return resp;
+      })
+      .catch(() => caches.match(request))
   );
 });

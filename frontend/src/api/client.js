@@ -29,8 +29,12 @@ export async function apiRequest(path, options = {}) {
 
   let fetchBody;
   if (body !== undefined) {
-    headers['Content-Type'] = 'application/json';
-    fetchBody = JSON.stringify(body);
+    if (typeof FormData !== 'undefined' && body instanceof FormData) {
+      fetchBody = body;
+    } else {
+      headers['Content-Type'] = 'application/json';
+      fetchBody = JSON.stringify(body);
+    }
   }
 
   const res = await fetch(path, { method, headers, body: fetchBody });
@@ -144,4 +148,9 @@ export const api = {
   cloudStatus: () => apiRequest('/api/cloud/status'),
   cloudSyncNow: () => apiRequest('/api/cloud/vault/sync', { method: 'POST' }),
   exportBackupZip: () => apiRequest('/api/cloud/backup/export', { responseType: 'blob' }),
+  restoreBackupZip: (file) => {
+    const fd = new FormData();
+    fd.append('file', file);
+    return apiRequest('/api/cloud/backup/restore', { method: 'POST', body: fd });
+  },
 };

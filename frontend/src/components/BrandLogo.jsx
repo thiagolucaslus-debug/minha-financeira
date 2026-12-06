@@ -71,7 +71,10 @@ export function BrandLogo({ size = 'md', showSubtitle = false, compact = false }
           </div>
           {showSubtitle && (
             <div className="text-[11px] uppercase tracking-[0.2em] text-[var(--text-muted)] font-semibold">
-              Private Cloud 24/7
+              {typeof window !== 'undefined' &&
+              (window.MinhaFinanceiraDesktop?.isDesktopApp || /Electron/i.test(navigator.userAgent || ''))
+                ? 'Desktop Local · Private'
+                : 'Private Edition'}
             </div>
           )}
         </div>
